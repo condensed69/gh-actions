@@ -334,7 +334,10 @@ test_installed_launcher() {
   '
   create_mock git 'if [[ "$1" == clone ]]; then mkdir -p "$4"; fi'
   create_mock gh '
-    if [[ "$1 $2" == "repo view" ]]; then echo "${CANONICAL:-$3}"; fi
+    if [[ "$1 $2" == "repo view" ]]; then
+      echo "https://${RESOLVED_HOST:-github.com}/${CANONICAL:-$3}"
+      exit "${VIEW_RC:-0}"
+    fi
     if [[ "$1 $2" == "secret set" ]]; then cat >> "$HOME/log/stdin"; fi
     if [[ "$1" == api ]]; then echo stub; fi
   '
@@ -343,13 +346,17 @@ test_installed_launcher() {
   assert_success "$launcher" other/repo || return 1
   assert_success "$SCRIPT_TO_TEST" condensed69/repo || return 1
   GH_HOST=alternate.example assert_success "$launcher" repo || return 1
+  unset GH_HOST
+  RESOLVED_HOST=enterprise.invalid assert_success "$launcher" repo || return 1
+  VIEW_RC=1 assert_success "$launcher" repo || return 1
   CANONICAL=other/repo assert_success "$launcher" repo || return 1
+  [[ ! -f "$LOG_DIR/hl-secrets.log" && ! -f "$LOG_DIR/stdin" ]] || return 1
   OPENCODE_GO_API_KEY=explicit assert_success "$launcher" repo || return 1
   [[ ! -f "$LOG_DIR/hl-secrets.log" && $(cat "$LOG_DIR/stdin") == explicit ]] || return 1
   STORE_RC=1 assert_success "$launcher" repo || return 1
   [[ $(cat "$LOG_DIR/stdin") == explicit ]] || return 1
   assert_success "$launcher" repo || return 1
-  assert_log_contains_literal gh.log "secret set OPENCODE_GO_API_KEY -R condensed69/repo" || return 1
+  assert_log_contains_literal gh.log "secret set OPENCODE_GO_API_KEY -R github.com/condensed69/repo" || return 1
   [[ $(cat "$LOG_DIR/stdin") == explicitsynthetic-zen && ! -f "$LOG_DIR/bw.log" &&
      ! -f "$LOG_DIR/leak" ]] || return 1
   ! grep -E 'synthetic-session|synthetic-zen|explicit' "$LOG_DIR"/*.log

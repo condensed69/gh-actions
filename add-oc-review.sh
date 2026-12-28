@@ -64,16 +64,19 @@ git add .github/workflows/opencode.yml
 git commit -m "ci: add /oc OpenCode review workflow"
 git -c credential.helper='!gh auth git-credential' push -u origin "$BRANCH"
 
+secret_target="$REPO"
 # Preserve the local launcher's historical Zen field, distinct from Go.
 # Never load it for another host, owner or redirected repository.
 if [[ -z "${OPENCODE_GO_API_KEY:-}" && ${0##*/} == oc-review-onboard &&
       ${GH_HOST:-github.com} == github.com && "$REPO" =~ ^condensed69/[a-zA-Z0-9_.-]+$ &&
       -x "$HOME/bin/hl-secrets" ]] &&
-   [[ "$(gh repo view "$REPO" --json nameWithOwner --jq .nameWithOwner)" == "$REPO" ]]; then
+   canonical_url="$(gh repo view "$REPO" --json url --jq .url)" &&
+   [[ "$canonical_url" == "https://github.com/$REPO" ]]; then
+  secret_target="github.com/$REPO"
   OPENCODE_GO_API_KEY="$("$HOME/bin/hl-secrets" get OPENCODE_ZEN_API_KEY 2>/dev/null)" || unset OPENCODE_GO_API_KEY
 fi
 if [[ -n "${OPENCODE_GO_API_KEY:-}" ]]; then
-  printf '%s' "$OPENCODE_GO_API_KEY" | gh secret set OPENCODE_GO_API_KEY -R "$REPO"
+  printf '%s' "$OPENCODE_GO_API_KEY" | gh secret set OPENCODE_GO_API_KEY -R "$secret_target"
 else
   echo "note: OPENCODE_GO_API_KEY not set; skipping secret (Zen free models do not need it)"
 fi
