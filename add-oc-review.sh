@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 # add-oc-review.sh — install the /oc OpenCode review workflow into a repo.
@@ -15,14 +16,20 @@ set -euo pipefail
 #
 # Requirements: gh (authenticated), git.
 #
-# The API key is resolved from, in order:
-#   1. the OPENCODE_GO_API_KEY environment variable
-#   2. the Bitwarden CLI (bw with $BW_SESSION set) -> "AI API Keys (Homelab)" item
-#
-# The stub is committed on a branch and opened as a PR (never pushed straight to
-# main), so it can be reviewed before it goes live.
-
-REPO="${1:?usage: add-oc-review.sh <owner/repo>}"
+# The installed oc-review-onboard entry also supports a bare repo or a
+# listing. The portable installer uses only an explicitly supplied key.
+unset BW_SESSION
+export -n OPENCODE_GO_API_KEY
+REPO="${1:-}"
+if [[ ${0##*/} == oc-review-onboard ]]; then
+  if [[ -z "$REPO" ]]; then
+    echo "usage: oc-review-onboard <repo> or <owner/repo>"
+    exec gh repo list condensed69 --limit 100 --json name,visibility \
+      --jq '.[] | "  - \(.name) (\(.visibility))"'
+  fi
+  [[ "$REPO" == */* ]] || REPO="condensed69/$REPO"
+fi
+: "${REPO:?usage: add-oc-review.sh <owner/repo>}"
 WORKFLOW_REPO="condensed69/gh-actions"
 STUB_PATH="stub/opencode.yml"
 BRANCH="chore/add-oc-review"
@@ -30,21 +37,6 @@ BRANCH="chore/add-oc-review"
 for cmd in gh git; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "error: '$cmd' is required" >&2; exit 1; }
 done
-
-# --- resolve OPENCODE_GO_API_KEY (optional) ---
-if [[ -z "${OPENCODE_GO_API_KEY:-}" ]] && command -v bw >/dev/null 2>&1 && [[ -n "${BW_SESSION:-}" ]]; then
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "error: 'jq' is required for the Bitwarden lookup" >&2
-    exit 1
-  fi
-  OPENCODE_GO_API_KEY="$(bw get item 'AI API Keys (Homelab)' --session "$BW_SESSION" \
-    | jq -r '.fields[]? | select(.name == "OPENCODE_ZEN_API_KEY") | .value' \
-    | grep -v '^null$' || true)"
-fi
-
-if [[ -z "${OPENCODE_GO_API_KEY:-}" ]]; then
-  echo "note: OPENCODE_GO_API_KEY not set; skipping secret (Zen free models do not need it)"
-fi
 
 # --- fetch the stub from the shared repo (single source of truth) ---
 STUB="$(gh api "repos/$WORKFLOW_REPO/contents/$STUB_PATH" \
@@ -72,8 +64,18 @@ git add .github/workflows/opencode.yml
 git commit -m "ci: add /oc OpenCode review workflow"
 git -c credential.helper='!gh auth git-credential' push -u origin "$BRANCH"
 
+# Preserve the local launcher's historical Zen field, distinct from Go.
+# Never load it for another host, owner or redirected repository.
+if [[ -z "${OPENCODE_GO_API_KEY:-}" && ${0##*/} == oc-review-onboard &&
+      ${GH_HOST:-github.com} == github.com && "$REPO" =~ ^condensed69/[a-zA-Z0-9_.-]+$ &&
+      -x "$HOME/bin/hl-secrets" ]] &&
+   [[ "$(gh repo view "$REPO" --json nameWithOwner --jq .nameWithOwner)" == "$REPO" ]]; then
+  OPENCODE_GO_API_KEY="$("$HOME/bin/hl-secrets" get OPENCODE_ZEN_API_KEY 2>/dev/null)" || unset OPENCODE_GO_API_KEY
+fi
 if [[ -n "${OPENCODE_GO_API_KEY:-}" ]]; then
   printf '%s' "$OPENCODE_GO_API_KEY" | gh secret set OPENCODE_GO_API_KEY -R "$REPO"
+else
+  echo "note: OPENCODE_GO_API_KEY not set; skipping secret (Zen free models do not need it)"
 fi
 
 gh pr create -R "$REPO" --base main --head "$BRANCH" \

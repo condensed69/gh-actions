@@ -39,9 +39,11 @@ Do **not** point this workflow at `opencode-go/*` while Go tokens are exhausted.
 ```
 
 The script writes the stub and opens a PR. An `OPENCODE_GO_API_KEY` secret is
-optional (the current free models do not use it). If the env var or Bitwarden
-item is present, the script still sets the secret so a later paid-model swap
-does not need a second install pass.
+optional. The portable installer uses only an explicit environment variable.
+The local installation named `oc-review-onboard` also supports listing and
+bare repo names. For a verified `condensed69` GitHub target it retains the
+historical fallback to the separate `OPENCODE_ZEN_API_KEY` field via
+`~/bin/hl-secrets`. Neither entry reads a Bitwarden session.
 
 ### Manual install
 
