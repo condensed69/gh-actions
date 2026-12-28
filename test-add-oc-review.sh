@@ -353,11 +353,15 @@ test_installed_launcher() {
   [[ ! -f "$LOG_DIR/hl-secrets.log" && ! -f "$LOG_DIR/stdin" ]] || return 1
   OPENCODE_GO_API_KEY=explicit assert_success "$launcher" repo || return 1
   [[ ! -f "$LOG_DIR/hl-secrets.log" && $(cat "$LOG_DIR/stdin") == explicit ]] || return 1
+  assert_log_contains_literal gh.log "secret set OPENCODE_GO_API_KEY -R condensed69/repo" || return 1
   STORE_RC=1 assert_success "$launcher" repo || return 1
-  [[ $(cat "$LOG_DIR/stdin") == explicit ]] || return 1
+  # Failed lookups must not clear an existing secret with an empty write.
+  [[ $(grep -c '^gh secret set ' "$LOG_DIR/gh.log") == 1 &&
+     $(cat "$LOG_DIR/stdin") == explicit ]] || return 1
   assert_success "$launcher" repo || return 1
   assert_log_contains_literal gh.log "secret set OPENCODE_GO_API_KEY -R github.com/condensed69/repo" || return 1
-  [[ $(cat "$LOG_DIR/stdin") == explicitsynthetic-zen && ! -f "$LOG_DIR/bw.log" &&
+  [[ $(grep -c '^gh secret set ' "$LOG_DIR/gh.log") == 2 &&
+     $(cat "$LOG_DIR/stdin") == explicitsynthetic-zen && ! -f "$LOG_DIR/bw.log" &&
      ! -f "$LOG_DIR/leak" ]] || return 1
   ! grep -E 'synthetic-session|synthetic-zen|explicit' "$LOG_DIR"/*.log
 }
