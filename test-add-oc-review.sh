@@ -17,7 +17,7 @@ setup() {
   LOG_DIR="$TEST_TMP/log"
   mkdir -p "$MOCK_BIN" "$LOG_DIR"
 
-  export PATH="$MOCK_BIN:$ORIG_PATH"
+  export PATH="$MOCK_BIN:$ORIG_PATH" HOME="$TEST_TMP"
 
   # Clear environment variables
   unset OPENCODE_GO_API_KEY || true
@@ -39,6 +39,7 @@ create_mock() {
 EOF
   # Appending dynamic content safely
   echo "echo \"$cmd\" \"\$@\" >> \"$LOG_DIR/${cmd}.log\"" >> "$MOCK_BIN/$cmd"
+  echo 'if [[ -n "${BW_SESSION:-}${OPENCODE_GO_API_KEY:-}" ]]; then echo leak >> "$HOME/log/leak"; fi' >> "$MOCK_BIN/$cmd"
   echo "$body" >> "$MOCK_BIN/$cmd"
   if [[ "$cmd" == git ]]; then
     echo 'if [[ "$1" == ls-remote ]]; then exit 2; fi' >> "$MOCK_BIN/$cmd"
@@ -252,38 +253,6 @@ test_remote_branch_suffix() {
   assert_log_contains_literal gh.log "pr create -R owner/repo"
 }
 
-test_bw_returns_null() {
-  create_mock gh '
-    if [[ "$*" == *"api repos/condensed69/gh-actions/contents/stub/opencode.yml"* ]]; then
-      echo "dummy-stub-content"
-    fi
-  '
-  create_mock git "
-    if [[ \"\$1\" == \"clone\" ]]; then
-      mkdir -p \"\$4\"
-    fi
-  "
-  create_mock bw '
-    if [[ "$*" == *"get item AI API Keys (Homelab) --session test-session"* ]]; then
-      echo "dummy-bw-json"
-    fi
-  '
-  create_mock jq '
-    echo "null"
-  '
-
-  export BW_SESSION="test-session"
-  assert_success "$SCRIPT_TO_TEST" "owner/repo"
-
-  assert_log_contains_literal bw.log "get item AI API Keys (Homelab) --session test-session"
-  assert_log_contains_literal out "note: OPENCODE_GO_API_KEY not set"
-
-  if [ -f "$LOG_DIR/gh.log" ] && grep -q "secret set" "$LOG_DIR/gh.log" 2>/dev/null; then
-    echo "Expected no secret set call for null API key"
-    return 1
-  fi
-}
-
 test_happy_path_no_api_key() {
   create_mock gh "
     if [[ \"\$*\" == *\"api repos/condensed69/gh-actions/contents/stub/opencode.yml\"* ]]; then
@@ -353,52 +322,48 @@ test_happy_path_with_env_api_key() {
   assert_log_contains_literal gh_stdin "test-api-key-from-env"
 }
 
-test_happy_path_with_bw_api_key() {
-  create_mock gh "
-    if [[ \"\$*\" == *\"api repos/condensed69/gh-actions/contents/stub/opencode.yml\"* ]]; then
-      echo \"dummy-stub-content\"
+test_installed_launcher() {
+  local launcher="$MOCK_BIN/oc-review-onboard"
+  ln -s "$SCRIPT_TO_TEST" "$launcher"
+  export HOME="$TEST_TMP" BW_SESSION=synthetic-session GH_HOST=github.com
+  create_mock bw 'exit 91'
+  create_mock hl-secrets '
+    [[ "$*" == "get OPENCODE_ZEN_API_KEY" ]] || exit 92
+    echo synthetic-zen
+    exit "${STORE_RC:-0}"
+  '
+  create_mock git 'if [[ "$1" == clone ]]; then mkdir -p "$4"; fi'
+  create_mock gh '
+    if [[ "$1 $2" == "repo view" ]]; then
+      echo "https://${RESOLVED_HOST:-github.com}/${CANONICAL:-$3}"
+      exit "${VIEW_RC:-0}"
     fi
-    if [[ \"\$*\" == *\"secret set\"* ]]; then
-      cat - > \"$LOG_DIR/gh_stdin\"
-    fi
-  "
-  create_mock git "
-    if [[ \"\$1\" == \"clone\" ]]; then
-      mkdir -p \"\$4\"
-    fi
-  "
-  create_mock bw "
-    if [[ \"\$*\" == *\"get item AI API Keys (Homelab) --session test-session\"* ]]; then
-      echo \"dummy-bw-json\"
-    fi
-  "
-  create_mock jq "
-    echo \"test-api-key-from-bw\"
-  "
-
-  export BW_SESSION="test-session"
-  assert_success "$SCRIPT_TO_TEST" "owner/repo"
-
-  assert_log_contains_literal bw.log "get item AI API Keys (Homelab) --session test-session"
-  # Use exact match logic since the jq filter is hard to match strictly with basic regex
-  assert_log_contains jq.log "fields.*OPENCODE_ZEN_API_KEY"
-
-  assert_log_contains_literal gh.log "secret set OPENCODE_GO_API_KEY -R owner/repo"
-  assert_log_contains_literal gh_stdin "test-api-key-from-bw"
-}
-
-test_bw_no_jq() {
-  # To reach the jq check, bw must exist and succeed in command -v
-  create_mock gh ""
-  create_mock git ""
-  create_mock bw ""
-
-  isolate_path_for_missing "jq"
-
-  export BW_SESSION="test-session"
-
-  assert_failure "$SCRIPT_TO_TEST" "owner/repo"
-  assert_log_contains_literal err "error: 'jq' is required for the Bitwarden lookup"
+    if [[ "$1 $2" == "secret set" ]]; then cat >> "$HOME/log/stdin"; fi
+    if [[ "$1" == api ]]; then echo stub; fi
+  '
+  assert_success "$launcher" || return 1
+  assert_log_contains_literal gh.log "repo list condensed69" || return 1
+  assert_success "$launcher" other/repo || return 1
+  assert_success "$SCRIPT_TO_TEST" condensed69/repo || return 1
+  GH_HOST=alternate.example assert_success "$launcher" repo || return 1
+  unset GH_HOST
+  RESOLVED_HOST=enterprise.invalid assert_success "$launcher" repo || return 1
+  VIEW_RC=1 assert_success "$launcher" repo || return 1
+  CANONICAL=other/repo assert_success "$launcher" repo || return 1
+  [[ ! -f "$LOG_DIR/hl-secrets.log" && ! -f "$LOG_DIR/stdin" ]] || return 1
+  OPENCODE_GO_API_KEY=explicit assert_success "$launcher" repo || return 1
+  [[ ! -f "$LOG_DIR/hl-secrets.log" && $(cat "$LOG_DIR/stdin") == explicit ]] || return 1
+  assert_log_contains_literal gh.log "secret set OPENCODE_GO_API_KEY -R condensed69/repo" || return 1
+  STORE_RC=1 assert_success "$launcher" repo || return 1
+  # Failed lookups must not clear an existing secret with an empty write.
+  [[ $(grep -c '^gh secret set ' "$LOG_DIR/gh.log") == 1 &&
+     $(cat "$LOG_DIR/stdin") == explicit ]] || return 1
+  assert_success "$launcher" repo || return 1
+  assert_log_contains_literal gh.log "secret set OPENCODE_GO_API_KEY -R github.com/condensed69/repo" || return 1
+  [[ $(grep -c '^gh secret set ' "$LOG_DIR/gh.log") == 2 &&
+     $(cat "$LOG_DIR/stdin") == explicitsynthetic-zen && ! -f "$LOG_DIR/bw.log" &&
+     ! -f "$LOG_DIR/leak" ]] || return 1
+  ! grep -E 'synthetic-session|synthetic-zen|explicit' "$LOG_DIR"/*.log
 }
 
 run_test shared_workflow_contract
@@ -409,10 +374,8 @@ run_test missing_git
 run_test gh_api_fetch_failure
 run_test existing_remote_branch
 run_test remote_branch_suffix
-run_test bw_returns_null
 run_test happy_path_no_api_key
 run_test happy_path_with_env_api_key
-run_test happy_path_with_bw_api_key
-run_test bw_no_jq
+run_test installed_launcher
 
 echo "All tests passed!"
